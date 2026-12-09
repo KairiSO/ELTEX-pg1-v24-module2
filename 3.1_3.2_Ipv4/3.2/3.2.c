@@ -1,100 +1,114 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdint.h>
 #include <time.h>
-#include <locale.h>
+#include <unistd.h>
 
-// Преобразование строки "192.168.1.1" в 32-битное целое
-uint32_t parse_ip(const char* str) {
-    unsigned int b1, b2, b3, b4;
-    if (sscanf(str, "%u.%u.%u.%u", &b1, &b2, &b3, &b4) != 4) {
-        return 0; // Ошибка парсинга
+static int parse_ip(const char *text, uint32_t *ip)
+{
+    unsigned a, b, c, d;
+    char tail;
+
+    if (sscanf(text, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4)
+        return -1;
+
+    if (a > 255 || b > 255 || c > 255 || d > 255)
+        return -1;
+
+    *ip = (a << 24) | (b << 16) | (c << 8) | d;
+
+    return 0;
+}
+
+/* Маска: 255.255.255.0 или /24. */
+static int parse_mask(const char *text, uint32_t *mask)
+{
+    if (text[0] == '/')
+    {
+        char *end;
+        long prefix = strtol(text + 1, &end, 10);
+
+        if (*end || prefix < 0 || prefix > 32)
+            return -1;
+
+        *mask = prefix ? 0xFFFFFFFFu << (32 - prefix) : 0;
+
+        return 0;
     }
-    return (b1 << 24) | (b2 << 16) | (b3 << 8) | b4;
+
+    uint32_t value;
+
+    if (parse_ip(text, &value) != 0)
+        return -1;
+
+    /* В корректной маске единицы идут подряд, затем нули. */
+    uint32_t inverted = ~value + 1u;
+
+    if (inverted && (inverted & (inverted - 1u)))
+        return -1;
+
+    *mask = value;
+
+    return 0;
 }
 
-// Преобразование 32-битного целого обратно в строку "192.168.1.1"
-void print_ip(uint32_t ip) {
-    printf("%u.%u.%u.%u",
-           (ip >> 24) & 0xFF,
-           (ip >> 16) & 0xFF,
-           (ip >> 8) & 0xFF,
-           ip & 0xFF);
+static void print_ip(uint32_t ip)
+{
+    printf("%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
 }
 
-int main(int argc, char* argv[]) {
-    setlocale(LC_ALL, "Russian");
+int main(int argc, char **argv)
+{
+    uint32_t gateway, mask;
 
-    // Проверка аргументов командной строки
-    if (argc != 4) {
-        printf("Использование: %s <IP_шлюза> <Маска_подсети> <Кол-во_пакетов>\n", argv[0]);
-        printf("Пример: %s 192.168.1.1 255.255.255.0 10000\n", argv[0]);
+    if (argc != 4 || parse_ip(argv[1], &gateway) != 0 ||
+        parse_mask(argv[2], &mask) != 0)
+    {
+        fprintf(stderr, "Использование: %s <IP шлюза> <маска|/префикс> <N>\n"
+                        "Пример: %s 192.168.1.1 255.255.255.0 1000\n",
+                argv[0], argv[0]);
         return 1;
     }
 
-    uint32_t gateway_ip = parse_ip(argv[1]);
-    uint32_t subnet_mask = parse_ip(argv[2]);
-    int packet_count = atoi(argv[3]);
+    char *end;
+    unsigned long count = strtoul(argv[3], &end, 10);
 
-    if (packet_count <= 0) {
-        printf("Ошибка: количество пакетов должно быть > 0.\n");
+    if (*end || count == 0)
+    {
+        fprintf(stderr, "Некорректное количество пакетов: %s\n", argv[3]);
         return 1;
     }
 
-    // Вычисляем адрес "своей" подсети
-    uint32_t local_network = gateway_ip & subnet_mask;
+    uint32_t network = gateway & mask;
+    unsigned long local = 0;
 
-    srand(time(NULL));
-    int local_packets = 0;
-    int other_packets = 0;
-    uint32_t host_bits = ~subnet_mask; // Битовая маска для хостовой части
+    srand((unsigned)time(NULL) ^ (unsigned)getpid());
 
-    printf("Имитация обработки %d пакетов (целевое попадание: ~15%%)...\n\n", packet_count);
+    for (unsigned long i = 0; i < count; ++i)
+    {
+        uint32_t destination = 0;
 
-    for (int i = 0; i < packet_count; i++) {
-        uint32_t dest_ip;
+        for (int byte = 0; byte < 4; ++byte)
+            destination = (destination << 8) | (uint32_t)(rand() & 0xFF);
 
-        // Генерируем число от 1 до 100 для определения вероятности
-        int chance = (rand() % 100) + 1;
-
-        if (chance <= 15)
-        {
-            uint32_t random_host = rand() & host_bits;
-
-            // Избегаем сетевого адреса (host = 0) и широковещательного (host = все 1)
-            if (random_host == 0) random_host = 1;
-            if (random_host == host_bits) random_host--;
-
-            dest_ip = local_network | random_host;
-        } else {
-            // 85% случаев: генерируем IP строго вне "своей" подсети
-            do {
-                dest_ip = ((uint32_t)(rand() % 256) << 24) |
-                          ((uint32_t)(rand() % 256) << 16) |
-                          ((uint32_t)(rand() % 256) << 8) |
-                          ((uint32_t)(rand() % 256));
-            } while ((dest_ip & subnet_mask) == local_network); // Перегенерируем при совпадении
-        }
-
-        // Определяем принадлежность подсети (для статистики)
-        uint32_t dest_network = dest_ip & subnet_mask;
-
-        if (dest_network == local_network) {
-            local_packets++;
-        } else {
-            other_packets++;
-        }
+        if ((destination & mask) == network)
+            ++local;
     }
 
-    // Вывод статистики
-    float local_percent = (float)local_packets / packet_count * 100.0f;
-    float other_percent = (float)other_packets / packet_count * 100.0f;
+    printf("Шлюз:        ");
+    print_ip(gateway);
+    printf("\nМаска:       ");
+    print_ip(mask);
+    printf("\nПодсеть:     ");
+    print_ip(network);
+    printf("\nВсего пакетов: %lu\n\n", count);
 
-    printf("Адрес локальной подсети: ");
-    print_ip(local_network);
-    printf("\n\n--- Статистика ---\n");
-    printf("Своя подсеть: %d пакетов (%.2f%%)\n", local_packets, local_percent);
-    printf("Другие сети:  %d пакетов (%.2f%%)\n", other_packets, other_percent);
+    printf("Своя подсеть: %lu (%.2f%%)\n",
+           local, 100.0 * (double)local / (double)count);
+    printf("Другие сети:  %lu (%.2f%%)\n",
+           count - local, 100.0 * (double)(count - local) / (double)count);
 
     return 0;
 }

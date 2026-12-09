@@ -1,0 +1,16 @@
+## Сборка и запуск
+
+Модуль двусвязного упорядоченного списка (`contact_list`) собирается в
+статическую библиотеку `lib/libcontact_list.a`, с которой линкуется приложение.
+
+### Локально (требуется gcc и libpq-dev)
+```bash
+make
+./contact_book
+
+### через docker
+docker build -t phonebook_yeye .
+docker run -it --rm phonebook_yeye
+
+### через docker compose
+docker compose up --build

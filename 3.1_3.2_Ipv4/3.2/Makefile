@@ -1,10 +1,15 @@
 CC = gcc
-CFLAGS = -Wall -Wextra
+CFLAGS = -Wall -Wextra -std=c11
 
-all: permissions
+TARGET = 3.2
+SRC = 3.2.c
 
-permissions: 3.2.c
-	$(CC) $(CFLAGS) 3.2.c -o permissions -lm
+.PHONY: all clean
+
+all: $(TARGET)
+
+$(TARGET): $(SRC)
+	$(CC) $(CFLAGS) $< -o $@
 
 clean:
-	rm -f permissions
+	rm -f $(TARGET)
